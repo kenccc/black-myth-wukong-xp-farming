@@ -559,7 +559,7 @@ class Farm:
 
         The talisman takes ~13 s and respawns enemies; walking plus Rest takes 23-30 s.
         """
-        if self.no_talisman < 2:
+        if self.no_talisman < 2 or self.st.cycles % 5 == 0:     # never give it up for good
             try:
                 self.talisman()
                 self.no_talisman = 0
