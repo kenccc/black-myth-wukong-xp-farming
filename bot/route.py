@@ -146,7 +146,9 @@ class Follower:
         if self.at is None or everywhere:
             return top
         good = [h for h in hits if h[0] >= max(9, 0.5 * top[0])]
-        best = max(good, key=lambda h: h[4])
+        # scale < 0.8 means that view is still well ahead of us: do not skip to it
+        here = [h for h in good if h[2] > 0.8] or good
+        best = max(here, key=lambda h: h[4]) if here is not good else min(here, key=lambda h: h[4])
         self.at = (best[3], max(best[4], self.at[1]))
         return best
 

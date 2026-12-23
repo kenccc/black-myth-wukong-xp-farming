@@ -56,7 +56,7 @@ class XpMeter:
         except (OSError, ValueError, KeyError):
             self.fill = None
 
-    def feed(self, v, fresh):
+    def feed(self, v, fresh, middle=False):
         """v: bar length or None. fresh: first popup of this fight. -> new kills (0..2)"""
         if v is None or v < 2:                      # hidden, or fading in/out
             self.cand = None
@@ -67,6 +67,10 @@ class XpMeter:
         self.cand = (v, self.cand[1] + 1)
         if self.cand[1] != 3:                       # must hold still for 3 looks: the bar animates
             return 0
+        if middle and v >= 120:                     # this kill filled the bar: level up, starts empty
+            self.fill = 0
+            self.FILE.write_text(json.dumps({"fill": 0}))
+            return 1
         old, self.fill = self.fill, v
         self.FILE.write_text(json.dumps({"fill": v}))
         if old is None or v < old - 8:              # first ever popup, or the bar wrapped at a level-up
@@ -141,15 +145,7 @@ class Farm:
         """From the shrine prompt or open shrine menu: Rest, then leave."""
         b = self.b
         if eyes.menu(b.img) is None:
-            for _ in range(4):
-                self.say("shrine", "opening")
-                b.hold()
-                if not b.until(eyes.prompt, 2.5):
-                    raise Fail("shrine prompt lost")
-                b.press("RT")
-                if b.until(lambda im: eyes.menu(im) is not None, 5):
-                    break
-            else:
+            if not (eyes.prompt(b.img) and self.open_shrine()) and not self.home_in():
                 raise Fail("shrine did not open")
         b.wait(0.35)
         self.say("shrine", "resting")
@@ -180,7 +176,7 @@ class Farm:
     def _go(self, f, name, limit, done, sprint=True):
         """Follow a route until done(img) is true. Sprints, steers, un-sticks."""
         b = self.b
-        end, lost, last_jump, spun, chased, dots = time.monotonic() + limit, 0, 0.0, 0.0, 0, 0
+        end, lost, last_jump, spun, chased, dots, off = time.monotonic() + limit, 0, 0.0, 0.0, 0, 0, 0
         self.steer = route.Steer()
         while time.monotonic() < end:
             im = b.img
@@ -203,6 +199,8 @@ class Farm:
                     continue
             if name == "to shrine":
                 d = eyes.dot(im)
+                if d and not (d[1] > 260 or (f.at and f.at[1] > 0.7 * len(f.tracks[f.at[0]]))):
+                    d = None
                 dots = dots + 1 if d else 0
                 if dots >= 2:
                     return "marker"
@@ -213,7 +211,7 @@ class Farm:
                 hit = None
             if hit is None:
                 lost += 1
-                if f.at is not None and lost <= 7:       # short gap: keep going straight
+                if f.at is not None and lost <= 7 and abs(off) < 60:       # short gap: keep going straight
                     b.hold(*(["LS"] if sprint else []), ls=f.tracks[f.at[0]][f.at[1]][1] if any(f.tracks[f.at[0]][f.at[1]][1]) else (0, -1))
                 elif f.at is not None and lost <= 11:
                     b.hold()
@@ -243,8 +241,10 @@ class Farm:
             run = sprint and abs(dx) < 90 and (name != "to shrine" or f.left() > 5)
             if self.b.n % 4 == 0 and abs(dx) < 170:
                 self.trail.append((place.features(im), ls))
-            if abs(dx) > 170:
-                ls = (0, 0)
+            off = dx
+            if abs(dx) > (60 if name == "to wolves" and f.at[1] <= 5 else 170):
+                ls = (0, 0)                              # turn first, rocks on both sides
+                self.motion.clear()                      # standing on purpose is not being stuck
             if self.stuck() and now - last_jump > 1.6:
                 last_jump = now
                 self.st.fails["stuck, jumped free"] += 1
@@ -258,9 +258,35 @@ class Farm:
             b.tick()
         raise Fail(f"{name} took too long")
 
+    def depart(self):
+        """After a teleport: face the path while still landing, then pass the shrine on its left."""
+        b, steer = self.b, route.Steer()
+        self.say("to wolves", "turning to the path")
+        end, ready, prompted, gone, off = time.monotonic() + 9, 0, False, 0, 999
+        while time.monotonic() < end:
+            im = b.img
+            hit = self.out.look(im, everywhere=True)
+            if hit and hit[0] >= 12 and abs(hit[1]) < 330:
+                ready, off = ready + 1, hit[1]
+                rs = steer(off, top=380)
+            else:
+                rs = steer.push(400) if not ready else 0.0
+            if ready >= 2 and abs(off) < 120:
+                # Input counts only once he has landed. The prompt vanishes when he is past the shrine.
+                near = eyes.prompt(im) is not None
+                prompted = prompted or near
+                gone = gone + 1 if prompted and not near else 0
+                if gone >= 2:
+                    b.hold()
+                    return
+                b.hold("LS", ls=(-0.7, -0.7), rs=(rs, 0))
+            else:
+                b.hold(rs=(rs, 0))
+            b.tick()
+        b.hold()
+
     def go_out(self):
         self.out.at = None
-        b = self.b
         self.motion.clear()
 
         def there(im):
@@ -277,22 +303,26 @@ class Farm:
         """Attack whatever is locked on until both wolves have paid XP."""
         b, kills, fresh = self.b, 0, True
         t0 = seen = hit = time.monotonic()
-        lock_try, beat, healed, misses = 0.0, False, 0.0, 0
+        lock_try, beat, healed, misses, low = 0.0, False, 0.0, 0, 0
+        sight = paid = t0
+        engaged = False
         self.meter.cand = None
         while True:
             im, now = b.img, time.monotonic()
             hp = self.st.hp
-            got = self.meter.feed(eyes.xp(im), fresh)
+            v = eyes.xp(im)
+            mid = eyes.level_bar(im) if v is None else None
+            got = self.meter.feed(v if mid is None else mid, fresh, mid is not None)
             if got:
                 fresh = False
                 got = min(got, WOLVES - kills)
                 kills += got
                 self.st.kills += got
-                seen = hit = now
+                seen = hit = paid = now
                 self.log(f"kill {kills}/{WOLVES} after {now - t0:.1f}s, health {hp or 0:.0%}, bar {self.meter.fill}")
-            if kills >= WOLVES:
+            if kills >= WOLVES and (now - sight > 0.3 or now - paid > 3):
                 b.hold()
-                b.wait(0.9)       # let the Will drops fly in
+                b.wait(0.5)       # let the Will drops fly in
                 return kills
             if self.died():
                 raise Fail("death")
@@ -301,17 +331,18 @@ class Farm:
             lock = eyes.lock(im)
             foes = [e for e in eyes.enemies(im) if e[1] < 500]
             if lock or foes:
-                seen = now
+                seen = sight = now
             if foes and any(e[2] < 0.95 for e in foes):
-                hit = now
+                hit, engaged = now, True
             if now - t0 > 60:
                 raise Fail("fight took too long")
-            if now - seen > (4.5 if kills else 8):
-                if kills:                     # one popup can stand for two quick kills
-                    self.log(f"no more enemies after {kills} counted kill(s)")
-                    b.hold()
-                    return kills
-                raise Fail("no wolves found")
+            # Whatever the counter says: nobody in sight after real blows means nobody left.
+            if now - seen > (2.6 if kills or engaged else 7):
+                b.hold()
+                if not (kills or engaged):
+                    raise Fail("no wolves found")
+                self.log(f"nobody left to fight, {kills} kill(s) counted")
+                return kills
             if now - hit > 8 and (lock or foes):      # swinging at air: step in again
                 hit = now
                 misses += 1
@@ -319,7 +350,8 @@ class Farm:
                 self.log("attacks do not land, stepping closer")
                 b.hold("LS", ls=(0, -1))
                 b.wait(0.7)
-            if hp is not None and hp < 0.45 and now - healed > 6:
+            low = low + 1 if hp is not None and hp < 0.45 else 0
+            if low >= 6 and now - healed > 6:
                 healed = now
                 self.log(f"health {hp:.0%}, drinking")
                 self.say("fight", "healing")
@@ -332,8 +364,8 @@ class Farm:
                 continue
             self.say("fight", f"wolf {kills + 1}/{WOLVES}" + (" locked" if lock else "") + (f" enemy {foes[0][2]:.0%}" if foes else ""))
             beat = not beat
-            near = lock or foes
-            b.hold(*(["X"] if beat else []), ls=(0, -1) if near or now - t0 < 4 else (0, 0))
+            # Forward without a target only briefly: the wolves stand where the route ends.
+            b.hold(*(["X"] if beat else []), ls=(0, -1) if lock or foes or now - t0 < 4 else (0, 0))
             b.tick()
 
     def go_back(self):
@@ -341,13 +373,18 @@ class Farm:
         self.motion.clear()
         self.trail = []
         bad, t0 = sum(self.st.fails.values()), time.monotonic()
-        got = self._go(self.back, "to shrine", 60, lambda im: eyes.prompt(im), sprint=True)
+        for attempt in range(3):
+            got = self._go(self.back, "to shrine", 60, lambda im: eyes.prompt(im), sprint=True)
+            if got == "menu" or self.home_in():
+                break
+            self.log("shrine marker out of sight, following the route again")
+            self.st.fails["shrine approach repeated"] += 1
+            self.back.at = None
+        else:
+            raise Fail("shrine prompt not found")
         if sum(self.st.fails.values()) == bad and len(self.trail) >= 12:
             self.learn()
-        self.b.hold()
-        if got == "menu" or self.home_in():
-            return got
-        raise Fail("shrine prompt not found")
+        return got
 
     MAX_TRACKS = 14
 
@@ -363,6 +400,24 @@ class Farm:
         self.back.set(route.load("back"))
         self.log(f"learned a new way home ({len(self.trail)} views, {len(self.back.tracks)} ways known)")
 
+    def open_shrine(self):
+        """RT right now; true once the shrine menu is up."""
+        b = self.b
+        self.say("shrine", "opening")
+        b.press("RT", sec=0.12)
+        opened = lambda im: eyes.menu(im) is not None
+        # The view changes at once when it worked; a prompt or marker still there means it did not.
+        end = time.monotonic() + 5
+        still = 0
+        while time.monotonic() < end:
+            im = b.tick()
+            if opened(im):
+                return True
+            still = still + 1 if eyes.dot(im) or eyes.prompt(im) else 0
+            if still >= 12:
+                return False
+        return False
+
     def home_in(self, limit=30):
         """Walk to the shrine marker until the prompt shows. Closed loop: the marker is kept centred."""
         b = self.b
@@ -374,15 +429,13 @@ class Farm:
             im, now = b.img, time.monotonic()
             if eyes.menu(im) is not None:
                 return True
-            if eyes.prompt(im):
-                b.hold()
-                b.wait(0.35)
-                if eyes.prompt(b.img):
+            if eyes.prompt(im):             # small zone, delayed picture: use it immediately
+                if self.open_shrine():
                     return True
                 continue
             d = eyes.dot(im)
             if d is None:
-                if now - seen > 9:
+                if now - seen > 7:
                     break
                 if now - seen < 0.35:
                     b.hold()
@@ -403,11 +456,12 @@ class Farm:
                 # Beside or behind it: circle round while facing it. Path side (right) first.
                 way = 1 if (now - close) % 9 < 5.5 else -1
                 self.say("to shrine", f"circling to the front, marker {dx:+.0f}")
-                b.hold(ls=(way, -0.15), rs=rs)
+                b.hold(ls=(0.6 * way, -0.1), rs=rs)
             else:
                 self.say("to shrine", f"marker {dx:+.0f}, height {d[1]}")
                 run = d[1] < 210 and abs(dx) < 60
-                b.hold(*(["LS"] if run else []), ls=(0, -1) if abs(dx) < 110 else (0, 0), rs=rs)
+                pace = -1 if d[1] < 300 else -0.55      # walk the last steps, do not run through the zone
+                b.hold(*(["LS"] if run else []), ls=(0, pace) if abs(dx) < 110 else (0, 0), rs=rs)
             b.tick()
         b.hold()
         return False
@@ -456,33 +510,72 @@ class Farm:
                 return w
         raise Unknown("picture not recognised")
 
+    ready = False        # wolves alive and character at the shrine
+
+    def prepare(self):
+        """From an unknown start (or after a failure): fresh wolves, known spot."""
+        w = self.settle()
+        if w in ("menu", "shrine"):
+            self.rest()
+            return False
+        return self.home()
+
+    def home(self):
+        """Fresh wolves and a known spot. -> True after a teleport.
+
+        The talisman takes ~13 s and respawns enemies; walking plus Rest takes 23-30 s.
+        """
+        if self.no_talisman < 2:
+            try:
+                self.talisman()
+                self.no_talisman = 0
+                return True
+            except Fail as e:
+                self.no_talisman += 1
+                self.st.fails[str(e)] += 1
+                self.log(f"{e}, walking back instead")
+        self.go_back()
+        self.rest()
+        return False
+
+    no_talisman = 0
+
     def cycle(self):
         """One full loop from wherever we are."""
         t0 = time.monotonic()
-        w = self.settle()
-        if w == "field":
-            self.go_back()
-        self.rest()
+        if not self.ready:
+            self.ported = self.prepare()
+        self.ready = False
+        if self.ported:
+            self.depart()
         self.go_out()
+        t1 = time.monotonic()
         n = self.fight()
-        self.go_back()
+        t2 = time.monotonic()
+        self.ported = self.home()
+        self.ready = True
         self.st.cycles += 1
-        self.st.times.append(time.monotonic() - t0)
-        self.log(f"cycle {self.st.cycles} done in {time.monotonic() - t0:.0f}s, {n} kills, ~{self.st.xp} XP so far")
+        now = time.monotonic()
+        self.st.times.append(now - t0)
+        self.log(f"cycle {self.st.cycles} done in {now - t0:.0f}s (out {t1 - t0:.0f}, fight {t2 - t1:.0f}, home {now - t2:.0f}), "
+                 f"{n} kills, ~{self.st.xp} XP so far")
 
     def talisman(self):
         """Incense Trail Talisman in the lower item slot: back to the last shrine."""
         b = self.b
         self.say("recover", "using the talisman")
         self.log("using the Incense Trail Talisman to get back to the shrine")
-        b.hold("RT")
-        b.wait(0.35)
-        b.hold("RT", "DOWN")
-        b.wait(0.2)
-        b.hold("RT")
-        b.wait(0.1)
-        b.hold()
-        if not b.until(lambda im: eyes.black(im) or eyes.loading(im), 7):
+        for _ in range(2):                  # a hit or a running swing swallows the first try
+            b.hold("RT")
+            b.wait(0.35)
+            b.hold("RT", "DOWN")
+            b.wait(0.2)
+            b.hold("RT")
+            b.wait(0.1)
+            b.hold()
+            if b.until(lambda im: eyes.black(im) or eyes.loading(im), 5.5):
+                break
+        else:
             raise Fail("talisman did not work")
         self.arrive()
 
@@ -492,7 +585,6 @@ class Farm:
         self.say("recover", "loading")
         if not b.until(lambda im: not eyes.black(im) and not eyes.loading(im), 60):
             raise Unknown("loading never ended")
-        b.wait(5.5)                         # the stand-up animation ignores input
         self.motion.clear()
 
     def recover(self, why, row=1):
@@ -504,17 +596,7 @@ class Farm:
             if not self.b.until(lambda im: eyes.loading(im) or eyes.black(im), 25):
                 raise Unknown("death without a loading screen")
             self.arrive()
-            return
-        if self.where() in ("menu", "shrine"):
-            return
-        if row < 2:                         # loading screens are the last resort: try on foot first
-            self.log("trying again on foot from a few steps away")
-            self.say("recover", "walking a few steps")
-            self.b.hold(ls=(0, -1))
-            self.b.wait(1.0)
-            self.b.hold()
-            return
-        self.talisman()
+        # otherwise prepare() of the next cycle brings us home
 
     def run(self, notify, max_cycles=None):
         """Farm until stopped. Stopped / Lost pass through to the caller."""

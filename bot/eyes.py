@@ -92,6 +92,15 @@ def xp(img):
     return _run(ok)
 
 
+def level_bar(img):
+    """Like xp(), for the popup in the middle of the screen that a level-up brings. 126 = full."""
+    if not _find(_g(img[46:78, 618:662]), PLUS, (0, 0, 44, 32), 0.5):
+        return None
+    row = img[47:50, 576:702].astype(int)          # flashes white first, so colour does not matter
+    ok = ((row[..., 2] > 150) & (row[..., 1] > 120)).mean(0) > 0.6
+    return _run(ok)
+
+
 def lock(img):
     """Position of the lock-on marker, or None."""
     return _find(_g(img), LOCK, (100, 40, 1180, 640), 0.72)
