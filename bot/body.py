@@ -15,6 +15,8 @@ class Stopped(Exception):
 
 class Body:
     HZ = 14
+    KEEP = 6000      # debug pictures kept on disk, about 7 minutes
+    FROZEN = 12      # seconds without a new video frame
 
     def __init__(self, debug=None, stop_event=None, hold_event=None):
         self.s = Stream()
@@ -25,11 +27,17 @@ class Body:
         self.stop_event, self.hold_event = stop_event, hold_event
         self.debug = debug
         self.n = 0
+        self.vt, self.vt_at = None, time.monotonic()
         self.note = ""
         self.on_tick = None
         if debug:
             debug.mkdir(parents=True, exist_ok=True)
-            self.log = open(debug / "log.jsonl", "w")
+            old = [int(p.stem) for p in debug.glob("*.jpg") if p.stem.isdigit()]
+            self.n = max(old, default=-1) + 1          # numbering goes on after a restart
+            for i in old:
+                if i < self.n - self.KEEP:
+                    (debug / f"{i:05d}.jpg").unlink(missing_ok=True)
+            self.log = open(debug / "log.jsonl", "a" if self.n else "w")
 
     def tick(self):
         """Wait for the next slot, send the pad state, fetch a frame."""
@@ -53,6 +61,11 @@ class Body:
             raise Stopped
         if f.img is None:
             raise Lost("no video on the page")
+        if f.vt != self.vt:
+            self.vt, self.vt_at = f.vt, self.last
+        elif self.last - self.vt_at > self.FROZEN:
+            self.s.release()
+            raise Lost("the picture is frozen")
         if f.site and ("continue" in f.site.lower() or "pokra" in f.site.lower()):
             self.s.click_overlay()
         self.frame, self.img = f, f.img
@@ -60,6 +73,8 @@ class Body:
             cv2.imwrite(str(self.debug / f"{self.n:05d}.jpg"), cv2.resize(f.img, (640, 360), interpolation=cv2.INTER_AREA), [1, 80])
             self.log.write(json.dumps({"i": self.n, "t": round(self.last, 3), "b": list(self.s.buttons), "a": self.s.axes, "note": self.note}) + "\n")
             self.log.flush()
+            if self.n >= self.KEEP:
+                (self.debug / f"{self.n - self.KEEP:05d}.jpg").unlink(missing_ok=True)
         self.n += 1
         if self.on_tick:
             self.on_tick(self)

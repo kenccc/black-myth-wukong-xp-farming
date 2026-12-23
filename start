@@ -1,0 +1,6 @@
+#!/bin/zsh
+# Start farming in the background. Goes on without this window.
+cd "${0:A:h}"
+if [ -f logs/keep.pid ] && kill -0 "$(cat logs/keep.pid)" 2>/dev/null; then echo "Already running. ./status shows how it is doing."; exit 0; fi
+.venv/bin/python -c "import subprocess,sys; subprocess.Popen([sys.executable,'-m','bot.keep'],stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,start_new_session=True)"
+sleep 3; ./status

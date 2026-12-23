@@ -1,0 +1,8 @@
+#!/bin/zsh
+# Stop farming. All buttons are released.
+cd "${0:A:h}"
+if [ -f logs/keep.pid ] && kill -TERM "$(cat logs/keep.pid)" 2>/dev/null; then
+  for i in {1..12}; do [ -f logs/keep.pid ] || break; sleep 1; done
+  [ -f logs/keep.pid ] && echo "Still stopping..." || echo "Stopped."
+else echo "Not running."; fi
+tail -1 logs/farm.log

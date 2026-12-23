@@ -1,0 +1,8 @@
+#!/bin/zsh
+# How is it doing?
+cd "${0:A:h}"
+if [ -f logs/keep.pid ] && kill -0 "$(cat logs/keep.pid)" 2>/dev/null; then echo "RUNNING"; else echo "NOT RUNNING"; fi
+[ -f logs/stats.json ] && .venv/bin/python -c "
+import json; d=json.load(open('logs/stats.json'))
+print(f\"{d['state']}: {d['detail']} | cycles {d['cycles']} | wolves {d['kills']} | XP ~{d['xp_estimated']} | failures {d['failures_total']} | deaths {d['deaths']} | {d['elapsed_s']/3600:.1f} h\")"
+tail -5 logs/farm.log

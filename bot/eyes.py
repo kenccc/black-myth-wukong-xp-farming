@@ -7,7 +7,7 @@ import numpy as np
 A = Path(__file__).resolve().parent.parent / "assets"
 _g = lambda im: cv2.cvtColor(im, cv2.COLOR_BGR2GRAY)
 _load = lambda n: _g(cv2.imread(str(A / n)))
-PROMPT, TITLE, LOCK, PLUS, DOT = map(_load, ("prompt.png", "menu_title.png", "lock.png", "plus.png", "dot.png"))
+PROMPT, TITLE, LOCK, PLUS, DOT, PAD = map(_load, ("prompt.png", "menu_title.png", "lock.png", "plus.png", "dot.png", "pad_dialog.png"))
 
 ROWS = ("Rest", "Travel", "Self-Advance", "Craft Armor", "Brew", "Store", "Leave")
 ROW_Y = [219, 257, 294, 331, 369, 406, 443]
@@ -39,6 +39,11 @@ def menu(img):
     lum = [img[y - 8:y + 8, 200:270].mean() for y in ROW_Y]
     i = int(np.argmax(lum))
     return ROWS[i] if lum[i] > 150 else ""
+
+
+def pad_dialog(img):
+    """The Xbox asks "Press A to confirm the controller", as it does after every reconnect."""
+    return _find(_g(img[190:270, 40:520]), PAD, (0, 0, 480, 80), 0.8)
 
 
 def black(img):

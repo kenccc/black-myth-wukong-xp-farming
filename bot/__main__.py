@@ -5,6 +5,7 @@ Also: Esc in the game window, or Ctrl+C here.
 """
 import argparse
 import json
+import signal
 import subprocess
 import sys
 import threading
@@ -14,7 +15,7 @@ from rich.console import Console
 from rich.live import Live
 from rich.table import Table
 
-from . import cdp, route
+from . import cdp, reconnect, route
 from .body import Lost, Stopped
 from .farm import Farm, Stats
 
@@ -54,12 +55,11 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--cycles", type=int, help="stop after this many cycles (default: never)")
     ap.add_argument("--debug", metavar="NAME", help="store every small frame in data/runs/NAME")
+    ap.add_argument("--no-keys", action="store_true", help="no global hotkeys (they need a macOS permission)")
     ap.add_argument("--plain", action="store_true", help="log lines only, no table")
     a = ap.parse_args()
     if not route.FILE.exists():
-        sys.exit("No route yet. Run ./demo first.")
-    if not cdp.running():
-        sys.exit("The bot's Chrome is not open. Run ./start (or ./browser) first.")
+        sys.exit("No route yet. Record one: .venv/bin/python -m bot.record demo, then .venv/bin/python -m bot.teach demo")
 
     LOGS.mkdir(exist_ok=True)
     stop, hold = threading.Event(), threading.Event()
@@ -74,7 +74,10 @@ def main():
         if a.plain:
             print(line, flush=True)
 
+    signal.signal(signal.SIGTERM, lambda *_: stop.set())
     try:
+        if a.no_keys:
+            raise RuntimeError("switched off")
         from pynput import keyboard
         keys = keyboard.GlobalHotKeys({
             "<ctrl>+<alt>+x": stop.set,
@@ -106,6 +109,8 @@ def main():
             try:
                 debug = cdp.ROOT / "data" / "runs" / a.debug if a.debug else None
                 f = Farm(st, log, debug=debug, stop_event=stop, hold_event=hold)
+                f.b.tick()                              # raises Lost while there is no moving picture
+                reconnect.remember(f.b.s.pg)
                 if down:
                     log(f"stream is back after {time.monotonic() - down:.0f}s")
                     down = None
@@ -121,15 +126,21 @@ def main():
                     log(f"stream lost: {str(e)[:120]}")
                     notify("Stream lost, trying to reconnect")
                     tried = 0
-                gone = time.monotonic() - down
-                if gone > 25 * (tried + 1) and tried < 6 and cdp.running():
+                    due = time.monotonic() + 8          # a short hiccup heals by itself
+                if time.monotonic() > due:
                     tried += 1
-                    log("reloading the Remote Play page")
+                    due = time.monotonic() + min(300, 45 * tried)
                     try:
-                        t = next(p for p in cdp.pages() if "xbox.com" in p["url"])
-                        cdp.Page(t).call("Page.reload")
+                        log(f"reconnect try {tried}: {reconnect.again()}")
                     except Exception as e2:
-                        log(f"reload failed: {e2}")
+                        log(f"reconnect try {tried} failed: {type(e2).__name__} {str(e2)[:120]}")
+                else:
+                    try:
+                        hit = reconnect.click_through()
+                        if hit:
+                            log(f"clicked '{hit}' on the site")
+                    except Exception:
+                        pass
                 if stop.wait(3):
                     raise Stopped from e
     except Stopped:

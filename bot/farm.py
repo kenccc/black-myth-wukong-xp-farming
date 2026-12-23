@@ -132,6 +132,8 @@ class Farm:
     def where(self):
         """One word for the current picture."""
         im = self.b.img
+        if eyes.pad_dialog(im):
+            return "dialog"
         if eyes.menu(im) is not None:
             return "menu"
         if eyes.black(im) or eyes.loading(im):
@@ -307,7 +309,7 @@ class Farm:
         t0 = seen = hit = time.monotonic()
         lock_try, beat, healed, misses, low = 0.0, False, 0.0, 0, 0
         sight = paid = t0
-        engaged, search, spin = False, 0.0, route.Steer()
+        engaged, looks, leave = False, 0, 0.0
         self.meter.cand = None
         while True:
             im, now = b.img, time.monotonic()
@@ -331,22 +333,24 @@ class Farm:
             if self.where() in ("menu", "shrine") and now - t0 > 2:
                 raise Fail("left the fight")
             lock = eyes.lock(im)
-            foes = [e for e in eyes.enemies(im) if e[1] < 500]
+            foes = eyes.enemies(im)             # also low in the picture: a wolf right behind him
             if lock or foes:
                 seen = sight = now
             if foes and any(e[2] < 0.95 for e in foes):
                 hit, engaged = now, True
             if now - t0 > 60:
                 raise Fail("fight took too long")
-            # Nobody in sight after real blows: one may stand behind us, so turn round once.
-            # Then leave, whatever the counter says.
-            search = search or (now if (kills or engaged) and now - seen > 1.0 else 0.0)
-            if search and now - seen > 0.4 and now - search < 3.2:
-                self.say("fight", "looking behind")
-                b.hold(rs=(spin.push(480), 0))
-                b.tick()
+            # Nobody in sight after real blows: look for the other one, then leave,
+            # whatever the counter says.
+            # (Not before the first kill: the bar of a nearly dead wolf is too short to be seen.)
+            if kills and now - seen > 0.8 and looks < 2 and not leave:
+                looks += 1
+                if self.find_other():
+                    seen = sight = time.monotonic()
+                else:
+                    leave = time.monotonic() + 0.4      # one last look at the XP popup
                 continue
-            if now - seen > (1.0 if search else 7):
+            if (leave and now > leave and not (lock or foes)) or now - seen > (2.6 if kills or engaged else 7):
                 b.hold()
                 if not (kills or engaged):
                     raise Fail("no wolves found")
@@ -376,6 +380,19 @@ class Farm:
             # Forward without a target only briefly: the wolves stand where the route ends.
             b.hold(*(["X"] if beat else []), ls=(0, -1) if lock or foes or now - t0 < 4 else (0, 0))
             b.tick()
+
+    def find_other(self):
+        """A wolf shows no health bar until the game locks on to it: try ahead, then turn round and try there."""
+        b = self.b
+        self.say("fight", "looking for the other wolf")
+        for turn in (False, True, False):
+            if turn:
+                b.hold(ls=(0, 1))
+                b.wait(0.3)
+            b.press("RS", sec=0.1)              # locks on, or swings the camera behind him
+            if b.until(lambda im: eyes.lock(im) or eyes.enemies(im), 0.5):
+                return True
+        return False
 
     def go_back(self):
         self.back.at = None
@@ -500,6 +517,10 @@ class Farm:
         return None
 
     # ---- control -------------------------------------------------------------
+    def confirm_pad(self):
+        self.log("the Xbox asks for the controller, pressing A")
+        self.b.press("A", sec=0.15, after=1.5)
+
     def settle(self, timeout=9):
         """Neutral input until the picture is something known; else Unknown."""
         b = self.b
@@ -512,6 +533,10 @@ class Farm:
                 return w
             if w == "black":
                 b.wait(0.4)
+                continue
+            if w == "dialog":
+                self.confirm_pad()
+                end = time.monotonic() + timeout
                 continue
             self.say("checking", "where am I?")
             w = self.look_round()        # the HUD hides itself when nothing happens
@@ -645,10 +670,19 @@ class Farm:
         self.say("PAUSED", why)
         self.log(f"PAUSED: {why}")
         notify(f"Paused: {why}")
-        t0, good = time.monotonic(), 0
+        t0, good, again = time.monotonic(), 0, time.monotonic() + 45
         while good < 4:
             b.wait(0.5)
+            if self.where() == "dialog":
+                self.confirm_pad()
             known = self.where() in ("menu", "shrine", "field")
             good = good + 1 if known and time.monotonic() - t0 > 8 else 0
+            if not known and time.monotonic() > again and self.where() != "black":
+                again = time.monotonic() + 180      # standing somewhere unknown: the talisman still works there
+                try:
+                    self.talisman()
+                    break
+                except (Fail, Unknown):
+                    b.hold()
         self.st.paused += time.monotonic() - t0
         self.log("picture is known again, resuming")
