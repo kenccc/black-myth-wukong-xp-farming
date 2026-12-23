@@ -305,7 +305,7 @@ class Farm:
         t0 = seen = hit = time.monotonic()
         lock_try, beat, healed, misses, low = 0.0, False, 0.0, 0, 0
         sight = paid = t0
-        engaged = False
+        engaged, search, spin = False, 0.0, route.Steer()
         self.meter.cand = None
         while True:
             im, now = b.img, time.monotonic()
@@ -336,8 +336,15 @@ class Farm:
                 hit, engaged = now, True
             if now - t0 > 60:
                 raise Fail("fight took too long")
-            # Whatever the counter says: nobody in sight after real blows means nobody left.
-            if now - seen > (2.6 if kills or engaged else 7):
+            # Nobody in sight after real blows: one may stand behind us, so turn round once.
+            # Then leave, whatever the counter says.
+            search = search or (now if (kills or engaged) and now - seen > 1.0 else 0.0)
+            if search and now - seen > 0.4 and now - search < 3.2:
+                self.say("fight", "looking behind")
+                b.hold(rs=(spin.push(480), 0))
+                b.tick()
+                continue
+            if now - seen > (1.0 if search else 7):
                 b.hold()
                 if not (kills or engaged):
                     raise Fail("no wolves found")
