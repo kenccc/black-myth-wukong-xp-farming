@@ -67,6 +67,8 @@ class XpMeter:
         self.cand = (v, self.cand[1] + 1)
         if self.cand[1] != 3:                       # must hold still for 3 looks: the bar animates
             return 0
+        if middle and v >= 120 and self.fill == 0:  # still the same popup, flickering
+            return 0
         if middle and v >= 120:                     # this kill filled the bar: level up, starts empty
             self.fill = 0
             self.FILE.write_text(json.dumps({"fill": 0}))
